@@ -42,6 +42,7 @@ A crosshair overlay in the middle of your screen, designed your way.
 - Start from a preset (cross, dot, circle, circle + cross, T, X) and change everything: lines, length, thickness, gap, rotation, center dot, circle
 - Outline and opacity; optional custom colors with the same palette as the other tools, glow included
 - Live preview while you edit
+- Save up to 30 crosshairs and share any of them with a short code
 - Shows up in OBS as its own window, like the other overlays
 
 ### Everywhere
