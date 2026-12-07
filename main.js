@@ -1,4 +1,7 @@
-const { app, BrowserWindow, ipcMain, globalShortcut, screen, desktopCapturer, Menu, net, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, globalShortcut, screen, desktopCapturer, Menu, net, shell, dialog } = require('electron');
+const fs = require('fs');
+const recorder = require('./recorder');
+const gameAudio = require('./game-audio');
 const path = require('path');
 const { detectMapFromImage } = require('./map-detect');
 
@@ -126,8 +129,9 @@ let capturingMouseButtons = false;
 // button path, and gamepad).
 let activeScreen = null;
 function shouldDispatchHotkey(actionId) {
-  if (actionId.startsWith('timer:')) return activeScreen === '1v1';
-  if (actionId.startsWith('map:')) return activeScreen === 'maps';
+  // Every tool (1v1 Timer, Maps, Highlights, Crosshair) works at the same
+  // time, whatever screen the app is showing: each key belongs to one
+  // action only (the renderer asks before moving a key that's taken).
   return true;
 }
 
@@ -592,6 +596,8 @@ function createMainWindow() {
     // Closing the main window closes the whole app, including overlays.
     if (mapOverlayWindow) mapOverlayWindow.close();
     if (timerOverlayWindow) timerOverlayWindow.close();
+    if (hlToastWindow && !hlToastWindow.isDestroyed()) hlToastWindow.close();
+    if (chWindow && !chWindow.isDestroyed()) chWindow.close();
   });
 }
 
@@ -838,7 +844,7 @@ function createAllWindows() {
   // given moment.
   if (process.platform === 'win32') {
     setInterval(() => {
-      [mapOverlayWindow, timerOverlayWindow].forEach((win) => {
+      [mapOverlayWindow, timerOverlayWindow, chWindow].forEach((win) => {
         if (win && !win.isDestroyed()) {
           const current = win.getOpacity();
           win.setOpacity(current > 0.995 ? 0.999 : 1.0);
@@ -923,7 +929,7 @@ function keyToAccelerator(key) {
   const named = {
     ArrowUp: 'Up', ArrowDown: 'Down', ArrowLeft: 'Left', ArrowRight: 'Right',
     Escape: 'Esc', Enter: 'Return', Tab: 'Tab', Backspace: 'Backspace',
-    Delete: 'Delete', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown'
+    Insert: 'Insert', Delete: 'Delete', Home: 'Home', End: 'End', PageUp: 'PageUp', PageDown: 'PageDown'
   };
   return named[key] || null;
 }
@@ -1132,6 +1138,255 @@ ipcMain.handle('check-for-update', async () => {
 // Fixed URL only -- the renderer can't make this open anything else.
 ipcMain.on('open-latest-release', () => {
   shell.openExternal(RELEASES_PAGE_URL);
+});
+
+// ---------------------------------------------------------------------
+// Highlights: screenshots (clips come later)
+// ---------------------------------------------------------------------
+// Saves a full-resolution PNG of the primary display into the folder the
+// person picked (default: Pictures\DBD Kovax Tools), then shows a small
+// click-through "Screenshot saved" notice on top of the game. Nothing is
+// sent anywhere -- the file only goes to that folder.
+function hlDefaultFolder() {
+  return path.join(app.getPath('pictures'), 'DBD Kovax Tools');
+}
+function hlResolveFolder(folder) {
+  if (typeof folder === 'string' && folder.trim() && path.isAbsolute(folder)) return folder;
+  return hlDefaultFolder();
+}
+function hlStamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' +
+         p(d.getHours()) + '-' + p(d.getMinutes()) + '-' + p(d.getSeconds());
+}
+function hlSafeName(s) {
+  return String(s || '').replace(/[<>:"/\\|?*\x00-\x1f]/g, '').replace(/\s+/g, ' ').trim().slice(0, 60);
+}
+
+let hlToastWindow = null;
+let hlToastTimer = null;
+function hlShowToast(text, ok) {
+  try {
+    const display = screen.getPrimaryDisplay();
+    // The window is a transparent canvas a bit larger than the card, so the
+    // card's rounded corners and soft glow are never cut by the window edge.
+    const PAD = 22, MAXW = 460;
+    const W = MAXW + PAD * 2;
+    if (!hlToastWindow || hlToastWindow.isDestroyed()) {
+      hlToastWindow = new BrowserWindow({
+        width: W, height: 120, frame: false, transparent: true, resizable: false,
+        movable: false, focusable: false, skipTaskbar: true, show: false,
+        hasShadow: false, alwaysOnTop: true, backgroundColor: '#00000000',
+        webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true }
+      });
+      hlToastWindow.setAlwaysOnTop(true, 'screen-saver');
+      hlToastWindow.setIgnoreMouseEvents(true);
+      hlToastWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(
+        '<!DOCTYPE html><html><head><style>' +
+        'html,body{margin:0;background:transparent;overflow:hidden;font-family:"Segoe UI",system-ui,sans-serif}' +
+        'body{display:flex;justify-content:center;align-items:flex-start;padding:' + PAD + 'px}' +
+        '#t{--c:#9b6bff;--c2:#ff3ea5;position:relative;display:flex;align-items:center;gap:12px;max-width:' + MAXW + 'px;box-sizing:border-box;' +
+        'padding:11px 18px 11px 14px;border-radius:999px;color:#eef1ff;font-size:15px;font-weight:600;line-height:1.3;' +
+        'background:linear-gradient(135deg,rgba(24,18,48,.96),rgba(12,14,34,.96));' +
+        'box-shadow:0 0 0 1px rgba(255,255,255,.08) inset,0 0 0 1.5px color-mix(in srgb,var(--c) 70%,transparent),0 6px 18px rgba(0,0,0,.45),0 0 16px color-mix(in srgb,var(--c) 40%,transparent);' +
+        'opacity:0;transform:translateY(-8px) scale(.97);transition:opacity .18s ease,transform .22s cubic-bezier(.2,.9,.3,1.2)}' +
+        '#t.multi{border-radius:18px}' +
+        '#t.show{opacity:1;transform:none}' +
+        '#t.err{--c:#ff4d6d;--c2:#ffc93d}' +
+        '#i{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:15px;font-weight:800;color:#0a0c1c;' +
+        'background:linear-gradient(135deg,#3dffa0,#36e6ff);box-shadow:0 0 10px rgba(61,255,160,.55)}' +
+        '#t.err #i{background:linear-gradient(135deg,#ff4d6d,#ffc93d);box-shadow:0 0 10px rgba(255,77,109,.55)}' +
+        '#m{overflow-wrap:anywhere}' +
+        '</style></head><body><div id="t"><div id="i"></div><div id="m"></div></div></body></html>'));
+    }
+    const apply = () => {
+      if (!hlToastWindow || hlToastWindow.isDestroyed()) return;
+      hlToastWindow.webContents.executeJavaScript(
+        '(function(){var t=document.getElementById("t");' +
+        'document.getElementById("m").textContent=' + JSON.stringify(String(text || '')) + ';' +
+        'document.getElementById("i").textContent=' + JSON.stringify(ok ? '✓' : '!') + ';' +
+        't.className=' + JSON.stringify(ok ? '' : 'err') + ';' +
+        'if(t.getBoundingClientRect().height>52)t.classList.add("multi");' +
+        'var h=Math.ceil(t.getBoundingClientRect().height);' +
+        'requestAnimationFrame(function(){requestAnimationFrame(function(){t.classList.add("show");});});' +
+        'return h;})()'
+      ).then((h) => {
+        if (!hlToastWindow || hlToastWindow.isDestroyed()) return;
+        const H = Math.max(60, Math.min(220, (h || 48) + PAD * 2));
+        const x = Math.round(display.workArea.x + (display.workArea.width - W) / 2);
+        const y = Math.round(display.workArea.y + 24);
+        hlToastWindow.setBounds({ x: x, y: y, width: W, height: H });
+        hlToastWindow.showInactive();
+      }).catch(() => {});
+      clearTimeout(hlToastTimer);
+      const ms = Math.min(6000, 2200 + String(text || '').length * 35);
+      hlToastTimer = setTimeout(() => {
+        if (!hlToastWindow || hlToastWindow.isDestroyed()) return;
+        hlToastWindow.webContents.executeJavaScript('document.getElementById("t").classList.remove("show")').catch(() => {});
+        setTimeout(() => { if (hlToastWindow && !hlToastWindow.isDestroyed()) hlToastWindow.hide(); }, 220);
+      }, ms);
+    };
+    if (hlToastWindow.webContents.isLoading()) hlToastWindow.webContents.once('did-finish-load', apply);
+    else apply();
+  } catch (err) {
+    console.error('[highlights] toast failed:', err);
+  }
+}
+
+// ---------------------------------------------------------------------
+// Crosshair overlay: a click-through, transparent window the size of the
+// primary display, drawing the crosshair the player designed in the app.
+// ---------------------------------------------------------------------
+let chWindow = null;
+let chSettings = null;
+function chSend() {
+  if (chWindow && !chWindow.isDestroyed() && chSettings) chWindow.webContents.send('ch-settings', chSettings);
+}
+function chOpen() {
+  if (chWindow && !chWindow.isDestroyed()) { chSend(); return; }
+  const b = screen.getPrimaryDisplay().bounds;
+  chWindow = new BrowserWindow({
+    x: b.x, y: b.y, width: b.width, height: b.height,
+    title: 'DBD Kovax Tools - Crosshair',
+    show: false, frame: false, transparent: true, resizable: false, movable: false,
+    // Listed in the taskbar like the Timer and Maps overlays, so OBS's
+    // Window Capture can find it ("DBD Kovax Tools - Crosshair").
+    fullscreenable: false, focusable: true, hasShadow: false,
+    roundedCorners: false, backgroundColor: '#00000000', alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, backgroundThrottling: false
+    }
+  });
+  chWindow.setAlwaysOnTop(true, 'screen-saver');
+  chWindow.setIgnoreMouseEvents(true);
+  chWindow.on('page-title-updated', (e) => e.preventDefault());
+  chWindow.on('closed', () => { chWindow = null; });
+  chWindow.webContents.on('did-finish-load', () => {
+    chSend();
+    if (chWindow && !chWindow.isDestroyed()) chWindow.showInactive();
+  });
+  chWindow.loadFile(path.join(__dirname, 'renderer', 'crosshair.html'));
+}
+ipcMain.on('ch-show', (_event, settings) => { if (settings) chSettings = settings; chOpen(); });
+ipcMain.on('ch-update', (_event, settings) => { chSettings = settings || chSettings; chSend(); });
+ipcMain.on('ch-hide', () => {
+  if (chWindow && !chWindow.isDestroyed()) chWindow.close();
+  chWindow = null;
+});
+
+ipcMain.handle('hl-default-folder', () => hlDefaultFolder());
+
+ipcMain.handle('hl-choose-folder', async (_event, current) => {
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  const res = await dialog.showOpenDialog(win, {
+    defaultPath: hlResolveFolder(current),
+    properties: ['openDirectory', 'createDirectory']
+  });
+  if (res.canceled || !res.filePaths || !res.filePaths[0]) return null;
+  return res.filePaths[0];
+});
+
+ipcMain.handle('hl-open-folder', async (_event, folder) => {
+  const dir = hlResolveFolder(folder);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    const err = await shell.openPath(dir);
+    return { ok: !err };
+  } catch (e) {
+    return { ok: false };
+  }
+});
+
+// ----- clips (replay buffer, see recorder.js) -----
+function hlPrimaryBounds() {
+  const d = screen.getPrimaryDisplay();
+  const sf = d.scaleFactor || 1;
+  return { x: 0, y: 0, width: Math.round(d.size.width * sf), height: Math.round(d.size.height * sf) };
+}
+recorder.setStateListener((st) => {
+  if (!st.recording) gameAudio.stop();
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hl-rec-state', st);
+});
+
+ipcMain.handle('hl-rec-start', async (_event, opts) => {
+  opts = opts || {};
+  const wantGame = !!opts.audio && opts.audioSource === 'game';
+  if (wantGame && !gameAudio.available()) {
+    // Game-only capture isn't possible on this PC: let the renderer say so.
+    return { ok: false, reason: 'no-game-audio' };
+  }
+  const r = await recorder.start({
+    seconds: opts.seconds, quality: opts.quality, bounds: hlPrimaryBounds(),
+    audioInput: !opts.audio ? null : (wantGame ? { format: 'pcm', rate: gameAudio.RATE } : { format: 'webm' })
+  });
+  if (r && r.ok && !r.already && wantGame) gameAudio.start((buf) => recorder.writeAudio(buf));
+  return r;
+});
+ipcMain.handle('hl-rec-stop', () => { gameAudio.stop(); recorder.stop(); return recorder.state(); });
+ipcMain.handle('hl-game-audio-available', () => gameAudio.available());
+ipcMain.handle('hl-rec-state', () => recorder.state());
+ipcMain.on('hl-audio-chunk', (_event, chunk) => {
+  if (!chunk) return;
+  recorder.writeAudio(Buffer.from(chunk instanceof ArrayBuffer ? new Uint8Array(chunk) : chunk));
+});
+ipcMain.on('hl-toast', (_event, payload) => {
+  if (payload && typeof payload.text === 'string') hlShowToast(payload.text.slice(0, 200), payload.ok !== false);
+});
+ipcMain.handle('hl-save-clip', async (_event, opts) => {
+  opts = opts || {};
+  const st = recorder.state();
+  if (!st.recording) {
+    if (opts.toast !== false) hlShowToast(opts.offText || 'Recording is off', false);
+    return { ok: false, reason: 'not-recording' };
+  }
+  try {
+    const dir = hlResolveFolder(opts.folder);
+    const mapPart = opts.mapName ? ' ' + hlSafeName(opts.mapName) : '';
+    let file = path.join(dir, 'DBD Kovax Tools ' + hlStamp() + mapPart + '.mp4');
+    for (let n = 2; fs.existsSync(file) && n < 100; n++) {
+      file = path.join(dir, 'DBD Kovax Tools ' + hlStamp() + mapPart + ' (' + n + ').mp4');
+    }
+    const r = await recorder.saveClip(file, opts.seconds);
+    if (opts.toast !== false) hlShowToast(r.ok ? (opts.savedText || 'Clip saved') : (opts.failedText || "Couldn't save the clip."), !!r.ok);
+    return r;
+  } catch (err) {
+    console.error('[highlights] clip failed:', err);
+    if (opts.toast !== false) hlShowToast(opts.failedText || "Couldn't save the clip.", false);
+    return { ok: false };
+  }
+});
+
+ipcMain.handle('hl-screenshot', async (_event, opts) => {
+  opts = opts || {};
+  try {
+    const dir = hlResolveFolder(opts.folder);
+    fs.mkdirSync(dir, { recursive: true });
+    const display = screen.getPrimaryDisplay();
+    const sf = display.scaleFactor || 1;
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: {
+        width: Math.round(display.size.width * sf),
+        height: Math.round(display.size.height * sf)
+      }
+    });
+    const src = sources.find((s) => String(s.display_id) === String(display.id)) || sources[0];
+    if (!src || src.thumbnail.isEmpty()) throw new Error('no screen image');
+    const mapPart = opts.mapName ? ' ' + hlSafeName(opts.mapName) : '';
+    let file = path.join(dir, 'DBD Kovax Tools ' + hlStamp() + mapPart + '.png');
+    for (let n = 2; fs.existsSync(file) && n < 100; n++) {
+      file = path.join(dir, 'DBD Kovax Tools ' + hlStamp() + mapPart + ' (' + n + ').png');
+    }
+    fs.writeFileSync(file, src.thumbnail.toPNG());
+    if (opts.toast !== false) hlShowToast(opts.savedText || 'Screenshot saved', true);
+    return { ok: true, file: file };
+  } catch (err) {
+    console.error('[highlights] screenshot failed:', err);
+    if (opts.toast !== false) hlShowToast(opts.failedText || "Couldn't save the screenshot.", false);
+    return { ok: false };
+  }
 });
 
 ipcMain.on('update-hotkeys', (_event, bindings) => {
@@ -1849,6 +2104,21 @@ ipcMain.handle('capture-map-region', async (_event, payload) => {
 // ---------------------------------------------------------------------
 
 app.whenReady().then(() => {
+  // Highlights: lets the main window capture the system audio
+  // ("loopback") for clips. Only answered with the primary screen; the
+  // video track is dropped by the renderer straight away.
+  try {
+    const { session } = require('electron');
+    session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+      desktopCapturer.getSources({ types: ['screen'] }).then((sources) => {
+        if (sources && sources[0]) callback({ video: sources[0], audio: 'loopback' });
+        else callback({});
+      }).catch(() => callback({}));
+    });
+  } catch (err) {
+    console.error('[highlights] display media handler not set:', err);
+  }
+
   // No default File/Edit/View/Window/Help menu bar -- the custom titlebar
   // in index.html replaces it entirely, and that stock menu (mostly
   // reload/devtools/zoom entries meant for development) has no real use
@@ -1869,6 +2139,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('will-quit', () => {
+  try { gameAudio.stop(); } catch (e) { /* already stopped */ }
+  try { recorder.shutdown(); } catch (e) { /* already stopped */ }
   globalShortcut.unregisterAll();
   if (uIOhookInstance) {
     try { uIOhookInstance.stop(); } catch (err) { /* already stopped/unavailable */ }

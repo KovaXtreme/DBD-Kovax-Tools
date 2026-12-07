@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DBD Kovax Tools - Crosshair</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; }
+  canvas { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; display: block; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="crosshair-draw.js"></script>
+<script>
+(function(){
+  var canvas = document.getElementById('c');
+  var ctx = canvas.getContext('2d');
+  var settings = null;
+  function render(){
+    var dpr = window.devicePixelRatio || 1;
+    var w = window.innerWidth, h = window.innerHeight;
+    if(canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)){
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if(!settings) return;
+    var cx = Math.floor(w / 2) + (Number(settings.offsetX) || 0);
+    var cy = Math.floor(h / 2) + (Number(settings.offsetY) || 0);
+    window.kCrosshair.draw(ctx, cx, cy, settings, dpr);
+  }
+  window.addEventListener('resize', render);
+  if(window.electronAPI && window.electronAPI.onChSettings){
+    window.electronAPI.onChSettings(function(s){ settings = s; render(); });
+  }
+  render();
+})();
+</script>
+</body>
+</html>

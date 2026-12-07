@@ -1,7 +1,7 @@
 {
   "name": "dbd-surv-trainer",
   "productName": "DBD Kovax Tools",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "description": "1v1 timer and map clock overlays for Dead by Daylight.",
   "author": "Kovax",
   "main": "main.js",
@@ -18,7 +18,9 @@
     "tesseract.js": "^5.1.0",
     "uiohook-napi": "^1.5.4",
     "active-win": "^9.0.0",
-    "koffi": "^2.9.0"
+    "koffi": "^2.9.0",
+    "ffmpeg-static": "^5.2.0",
+    "application-loopback": "^1.2.7"
   },
   "build": {
     "appId": "com.dbdsurvtrainer.app",
@@ -27,8 +29,10 @@
       "main.js",
       "preload.js",
       "map-detect.js",
+      "recorder.js",
       "renderer/**/*",
-      "build/**/*"
+      "build/**/*",
+      "game-audio.js"
     ],
     "asar": true,
     "asarUnpack": [
@@ -36,7 +40,9 @@
       "node_modules/uiohook-napi/**/*",
       "node_modules/active-win/**/*",
       "node_modules/tesseract.js/**/*",
-      "node_modules/tesseract.js-core/**/*"
+      "node_modules/tesseract.js-core/**/*",
+      "node_modules/ffmpeg-static/**/*",
+      "node_modules/application-loopback/bin/**/*"
     ],
     "win": {
       "icon": "build/icon.ico",
