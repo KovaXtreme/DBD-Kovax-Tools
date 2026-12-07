@@ -67,21 +67,6 @@ To update, just install the new version over the old one: your settings are kept
 
 ---
 
-## About mouse and Shift / Ctrl / Alt hotkeys
-
-Hotkeys on regular keys (F1, letters, Insert…) and on the controller use standard mechanisms: system shortcuts, and XInput polling, the same API games use.
-
-Hotkeys on a **mouse button** (M1, M2, M4, M5) or on **Shift, Ctrl or Alt** on their own work differently: to catch them, the app listens for that button system-wide, but only while at least one such hotkey is set. The optional **Crouch / M1 timer start** (off by default) works the same way. This is the same general kind of technique used by tools like AutoHotkey, which has been reported as detected by anti-cheat systems in some games (including, in some contexts, EasyAntiCheat). Another popular tool with a similar feature, "DBD 1v1 Timer", has publicly said it uses the same kind of technique.
-
-- If none of your hotkeys uses a mouse button or Shift/Ctrl/Alt (the defaults don't), that code never runs.
-- The real risk can't be measured with certainty. It may be low, but it can't be ruled out.
-
-The overlays, clips, screenshots and game-only audio never touch the game itself: they only draw windows on top of it and record what's on screen and what the game plays.
-
-This software is provided "as is", without warranty of any kind. Using these features is your own choice, and the author accepts no responsibility for any action (bans, suspensions or otherwise) taken by the game's anti-cheat or developer against anyone using this or any other part of the app.
-
----
-
 ## Problems or ideas?
 
 Open an [Issue](https://github.com/KovaXtreme/DBD-Kovax-Tools/issues) and describe what happened: screenshots, what you expected and what you got make it much easier to fix. You can also message **KovaXtreme** on Discord.
