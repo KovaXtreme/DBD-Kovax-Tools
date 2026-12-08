@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DBD Kovax Tools - Perk Timers</title>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Orbitron:wght@700;800;900&display=swap" rel="stylesheet">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  #pos { position: absolute; left: 0; top: 0; }
+  /* Unlocked: the same dashed frame and corner handles as the timer and
+     map overlays. The frame is laid exactly over the visible timers. */
+  #frame { display: none; position: absolute; border: 2px dashed rgba(242,230,222,0.55); box-sizing: border-box; cursor: grab; }
+  body.grabbing, body.grabbing #frame { cursor: grabbing; }
+  .hnd { position: absolute; width: 14px; height: 14px; box-sizing: border-box;
+    background: rgba(12,7,8,0.85); border: 2px solid rgba(242,230,222,0.85); z-index: 5; }
+  .hnd[data-c="nw"] { left: -8px;  top: -8px;    cursor: nwse-resize; }
+  .hnd[data-c="ne"] { right: -8px; top: -8px;    cursor: nesw-resize; }
+  .hnd[data-c="sw"] { left: -8px;  bottom: -8px; cursor: nesw-resize; }
+  .hnd[data-c="se"] { right: -8px; bottom: -8px; cursor: nwse-resize; }
+  body.unlocked #frame { display: block; }
+</style>
+</head>
+<body>
+<div id="pos"></div>
+<div id="frame">
+  <div class="hnd" data-c="nw"></div><div class="hnd" data-c="ne"></div>
+  <div class="hnd" data-c="sw"></div><div class="hnd" data-c="se"></div>
+</div>
+<script src="hooks-draw.js"></script>
+<script>
+(function(){
+  var api = window.electronAPI || {};
+  var pos = document.getElementById('pos');
+  var frame = document.getElementById('frame');
+  var view = window.kHooks.create(pos);
+  var settings = null, state = null;
+  var cx = null, cy = null;   // top-left of the visible timers, in page px
+  var off = { x: 0, y: 0, w: 0, h: 0 };   // timers' box, relative to #pos
+  var drag = null;
+
+  // Where the visible timers sit inside the column (the rows have some
+  // empty room around each timer, which the frame must not include).
+  function measure(){
+    var p = pos.getBoundingClientRect();
+    var l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+    var chips = view.root.querySelectorAll('.htk-t');
+    for(var i = 0; i < chips.length; i++){
+      var c = chips[i].getBoundingClientRect();
+      if(c.width <= 0 || c.height <= 0) continue;
+      l = Math.min(l, c.left); t = Math.min(t, c.top); r = Math.max(r, c.right); b = Math.max(b, c.bottom);
+    }
+    if(l === Infinity){ var rr = view.root.getBoundingClientRect(); l = rr.left; t = rr.top; r = rr.right; b = rr.bottom; }
+    off = { x: l - p.left, y: t - p.top, w: r - l, h: b - t };
+  }
+  // Keep the timers on the screen: up to its edges, never past. No magnets.
+  function clamp(){
+    var W = window.innerWidth, H = window.innerHeight;
+    // 2px in from the edge, so the dashed frame stays on screen too.
+    cx = Math.max(2, Math.min(W - off.w - 2, cx));
+    cy = Math.max(2, Math.min(H - off.h - 2, cy));
+  }
+  function place(){
+    pos.style.left = (cx - off.x) + 'px';
+    pos.style.top = (cy - off.y) + 'px';
+    // Flush on the timers, like the timer overlay's frame on its bar.
+    frame.style.left = (cx - 2) + 'px'; frame.style.top = (cy - 2) + 'px';
+    frame.style.width = (off.w + 4) + 'px'; frame.style.height = (off.h + 4) + 'px';
+  }
+  function layout(){
+    measure();
+    if(cx === null){
+      var s = settings || {};
+      if(typeof s.cx === 'number'){ cx = s.cx; cy = s.cy; }
+      else { cx = window.innerWidth * (Number(s.x) || 7) / 100; cy = window.innerHeight * (Number(s.y) || 56) / 100; }
+    }
+    clamp(); place();
+  }
+  function render(){
+    view.update(settings, state);
+    document.body.classList.toggle('unlocked', !!settings && settings.locked === false);
+    layout();
+  }
+  if(api.onHtState){
+    api.onHtState(function(msg){
+      // While a drag is going, our own size/position win.
+      if(drag && msg.settings) msg.settings.size = settings.size;
+      settings = msg.settings; state = msg.state;
+      render();
+    });
+  }
+  (function loop(){ view.tick(); if(settings && !drag) layout(); setTimeout(loop, 100); })();
+  if(document.fonts && document.fonts.ready) document.fonts.ready.then(function(){ if(settings) layout(); });
+
+  function unlocked(){ return !!settings && settings.locked === false; }
+  function save(){ if(api.htSave) api.htSave({ cx: Math.round(cx), cy: Math.round(cy), size: settings.size }); }
+
+  // ----- move: drag inside the frame -----
+  frame.addEventListener('pointerdown', function(e){
+    if(!unlocked() || e.button !== 0 || e.target !== frame) return;
+    e.preventDefault(); e.stopPropagation();
+    drag = { mode: 'move', sx: e.clientX, sy: e.clientY, x: cx, y: cy };
+    document.body.classList.add('grabbing');
+    try { frame.setPointerCapture(e.pointerId); } catch(err){}
+  });
+  // ----- resize: drag a corner; the opposite corner stays put -----
+  Array.prototype.forEach.call(document.querySelectorAll('.hnd'), function(h){
+    h.addEventListener('pointerdown', function(e){
+      if(!unlocked() || e.button !== 0) return;
+      e.preventDefault(); e.stopPropagation();
+      var c = h.getAttribute('data-c');
+      var west = c.indexOf('w') >= 0, north = c.charAt(0) === 'n';
+      // Anchor = the opposite corner; the grabbed corner is pulled along
+      // the diagonal between them (same as the timer overlay).
+      var ax = west ? cx + off.w : cx, ay = north ? cy + off.h : cy;
+      var gx = west ? cx : cx + off.w, gy = north ? cy : cy + off.h;
+      var vx = gx - ax, vy = gy - ay, len0 = Math.sqrt(vx*vx + vy*vy);
+      if(len0 < 1) return;
+      drag = { mode: 'size', west: west, north: north, ax: ax, ay: ay, ux: vx/len0, uy: vy/len0, len0: len0,
+               start: Number(settings.size) || 100 };
+      try { h.setPointerCapture(e.pointerId); } catch(err){}
+    });
+  });
+  document.addEventListener('pointermove', function(e){
+    var d = drag; if(!d) return;
+    if(d.mode === 'move'){
+      cx = d.x + (e.clientX - d.sx); cy = d.y + (e.clientY - d.sy);
+      clamp(); place();
+      return;
+    }
+    var len = (e.clientX - d.ax) * d.ux + (e.clientY - d.ay) * d.uy;
+    var size = Math.round(Math.max(50, Math.min(200, d.start * len / d.len0)));
+    if(size === settings.size) return;
+    settings.size = size;
+    view.update(settings, state);
+    measure();
+    cx = d.west ? d.ax - off.w : d.ax;
+    cy = d.north ? d.ay - off.h : d.ay;
+    clamp(); place();
+  });
+  function endDrag(){
+    if(!drag) return;
+    drag = null;
+    document.body.classList.remove('grabbing');
+    save();
+  }
+  document.addEventListener('pointerup', endDrag);
+  document.addEventListener('pointercancel', endDrag);
+
+  // ----- lock again: click anywhere off the timers, or Escape -----
+  document.addEventListener('pointerdown', function(e){
+    if(!unlocked() || drag || frame.contains(e.target)) return;
+    if(api.htRelock) api.htRelock();
+  });
+  document.addEventListener('keydown', function(e){
+    if(e.key === 'Escape' && unlocked() && api.htRelock) api.htRelock();
+  });
+})();
+</script>
+</body>
+</html>

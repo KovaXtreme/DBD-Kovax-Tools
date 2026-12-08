@@ -230,6 +230,83 @@ function refreshSharedHookState() {
 // missing Python) before switching to this.
 let gamepadPollInterval = null;
 let gamepadFeatureReady = false;
+
+// ---------------------------------------------------------------------
+// Tap or hold: some actions do one thing on a quick press and another when
+// held. Right now only the Perk Timers's key: tap = undo the last key,
+// hold = reset everything. A hotkey only tells us "pressed", so while it's
+// down we ask Windows for that key's state (GetAsyncKeyState, polling --
+// the same kind of call as the controller's XInputGetState, no hook).
+// ---------------------------------------------------------------------
+// (Empty for now: the Perk Timers' Undo key used to reset everything when
+// held; it's a plain undo now. The machinery stays for future keys.)
+const HOLD_ACTIONS = {};
+const HOLD_MS = 800;
+let GetAsyncKeyStateFn = null;
+function getAsyncKeyState() {
+  if (GetAsyncKeyStateFn || process.platform !== 'win32') return GetAsyncKeyStateFn;
+  try {
+    const koffi = require('koffi');
+    const user32 = koffi.load('user32.dll');
+    GetAsyncKeyStateFn = user32.func('int16_t __stdcall GetAsyncKeyState(int vKey)');
+  } catch (err) {
+    console.warn('[hold] GetAsyncKeyState unavailable:', err && err.message);
+    GetAsyncKeyStateFn = null;
+  }
+  return GetAsyncKeyStateFn;
+}
+// Windows virtual-key code for the key names the renderer stores.
+function keyToVk(key) {
+  if (!key) return 0;
+  const f = /^F([1-9]|1[0-9]|2[0-4])$/.exec(key);
+  if (f) return 0x6F + Number(f[1]);
+  if (key.length === 1) {
+    const c = key.toUpperCase().charCodeAt(0);
+    if ((c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A)) return c;
+    if (key === ' ') return 0x20;
+    return 0;
+  }
+  const named = { M1: 0x01, M2: 0x02, M4: 0x05, M5: 0x06, Shift: 0x10, Control: 0x11, Alt: 0x12,
+    Insert: 0x2D, Delete: 0x2E, Home: 0x24, End: 0x23, PageUp: 0x21, PageDown: 0x22,
+    ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, Enter: 0x0D, Tab: 0x09,
+    Backspace: 0x08, Escape: 0x1B };
+  return named[key] || 0;
+}
+function sendAction(actionId) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('hotkey-fired', actionId);
+}
+// isDown() reports whether the key/button is still held right now.
+const activeHolds = new Set();
+function runHold(actionId, isDown) {
+  const h = HOLD_ACTIONS[actionId];
+  if (activeHolds.has(actionId)) return; // key auto-repeat while held
+  activeHolds.add(actionId);
+  const start = Date.now();
+  let held = false;
+  const timer = setInterval(() => {
+    let down = false;
+    try { down = isDown(); } catch (e) { down = false; }
+    if (!down) {
+      // Released. Only a short press counts as a tap: after a hold the
+      // release must do nothing, otherwise the undo would bring back
+      // everything the hold just cleared.
+      clearInterval(timer); activeHolds.delete(actionId);
+      if (!held) sendAction(h.tap);
+    } else if (!held && Date.now() - start >= HOLD_MS) {
+      // Fire the hold once, then keep this press "busy" until the key is
+      // let go, so Windows' key auto-repeat can't start a new press.
+      held = true;
+      sendAction(h.hold);
+    }
+  }, 40);
+}
+function runKeyHold(actionId, key) {
+  const fn = getAsyncKeyState();
+  const vk = keyToVk(key);
+  // Can't read the key: treat it as a tap.
+  if (!fn || !vk) { sendAction(HOLD_ACTIONS[actionId].tap); return; }
+  runHold(actionId, () => (fn(vk) & 0x8000) !== 0);
+}
 let XInputGetStateFn = null;
 // XInput button name (e.g. "XINPUT_GAMEPAD_A") -> actionId currently
 // bound to it. Populated the same way specialBindings is, just for
@@ -383,6 +460,10 @@ async function initGamepadFeature() {
         // while the game itself is focused.
         if (shouldDispatchHotkey(actionId)) {
           console.log('[gamepad] FIRED:', button, '->', actionId, 'at', new Date().toISOString());
+          if (HOLD_ACTIONS[actionId]) {
+            runHold(actionId, () => lastGamepadButtons.includes(button));
+            continue;
+          }
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('hotkey-fired', actionId);
           }
@@ -430,6 +511,7 @@ async function initM1Feature() {
             return;
           }
           console.log('[hotkeys] modifier key FIRED:', keyName, '->', actionId, 'at', new Date().toISOString());
+          if (HOLD_ACTIONS[actionId]) { runKeyHold(actionId, keyName); return; }
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('hotkey-fired', actionId);
           }
@@ -481,6 +563,7 @@ async function initM1Feature() {
         return;
       }
       console.log('[mouse] FIRED:', buttonName, '->', actionId, 'at', new Date().toISOString());
+      if (HOLD_ACTIONS[actionId]) { runKeyHold(actionId, buttonName); return; }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('hotkey-fired', actionId);
       } else {
@@ -598,6 +681,7 @@ function createMainWindow() {
     if (timerOverlayWindow) timerOverlayWindow.close();
     if (hlToastWindow && !hlToastWindow.isDestroyed()) hlToastWindow.close();
     if (chWindow && !chWindow.isDestroyed()) chWindow.close();
+    if (htWindow && !htWindow.isDestroyed()) htWindow.close();
   });
 }
 
@@ -844,7 +928,7 @@ function createAllWindows() {
   // given moment.
   if (process.platform === 'win32') {
     setInterval(() => {
-      [mapOverlayWindow, timerOverlayWindow, chWindow].forEach((win) => {
+      [mapOverlayWindow, timerOverlayWindow, chWindow, htWindow].forEach((win) => {
         if (win && !win.isDestroyed()) {
           const current = win.getOpacity();
           win.setOpacity(current > 0.995 ? 0.999 : 1.0);
@@ -985,6 +1069,7 @@ function claimGlobalShortcuts() {
         return;
       }
       console.log('[hotkeys] FIRED:', accelerator, '->', id, 'at', new Date().toISOString());
+      if (HOLD_ACTIONS[id]) { runKeyHold(id, key); return; }
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('hotkey-fired', id);
       } else {
@@ -1328,6 +1413,82 @@ ipcMain.on('ch-update', (_event, settings) => { chSettings = settings || chSetti
 ipcMain.on('ch-hide', () => {
   if (chWindow && !chWindow.isDestroyed()) chWindow.close();
   chWindow = null;
+});
+
+// ---------------------------------------------------------------------
+// Perk Timers overlay: same kind of window as the crosshair (full
+// primary display, transparent, click-through, listed for OBS). The
+// renderer sends { settings, state }; timers count down in the overlay
+// itself from the unhook timestamps.
+// ---------------------------------------------------------------------
+let htWindow = null;
+let htMsg = null;
+// Same system as the 1v1 Timer and the maps: the window covers the main
+// screen and stays click-through while locked. Unlocked, it takes the
+// mouse and the focus; the timers are moved and resized inside the page
+// (smooth, no window moving), and a click anywhere off them, Escape, or
+// switching to another window locks it again.
+function htLocked() { return !(htMsg && htMsg.settings && htMsg.settings.locked === false); }
+let htWasLocked = true;
+function htApplyLock() {
+  if (!htWindow || htWindow.isDestroyed()) return;
+  const locked = htLocked();
+  htWindow.setIgnoreMouseEvents(locked);
+  if (!locked && htWasLocked && htWindow.webContents.getURL()) { htWindow.show(); htWindow.focus(); }
+  htWasLocked = locked;
+}
+function htSend() {
+  if (htWindow && !htWindow.isDestroyed() && htMsg) htWindow.webContents.send('ht-state', htMsg);
+  htApplyLock();
+}
+function htRelock() {
+  if (htLocked() || !htWindow || htWindow.isDestroyed()) return;
+  htMsg.settings.locked = true;
+  htWindow.setIgnoreMouseEvents(true);
+  htWasLocked = true;
+  htWindow.webContents.send('ht-state', htMsg);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ht-relocked');
+}
+function htOpen() {
+  if (htWindow && !htWindow.isDestroyed()) { htSend(); return; }
+  const b = screen.getPrimaryDisplay().bounds;
+  htWindow = new BrowserWindow({
+    x: b.x, y: b.y, width: b.width, height: b.height,
+    title: 'DBD Kovax Tools - Perk Timers',
+    show: false, frame: false, transparent: true, resizable: false, movable: false,
+    fullscreenable: false, focusable: true, hasShadow: false,
+    roundedCorners: false, backgroundColor: '#00000000', alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, backgroundThrottling: false
+    }
+  });
+  htWindow.setAlwaysOnTop(true, 'screen-saver');
+  htWindow.setIgnoreMouseEvents(true);
+  htWindow.on('page-title-updated', (e) => e.preventDefault());
+  htWindow.on('closed', () => { htWindow = null; htWasLocked = true; });
+  htWindow.on('blur', () => htRelock());
+  htWindow.webContents.on('did-finish-load', () => {
+    if (!htWindow || htWindow.isDestroyed()) return;
+    htWindow.showInactive();
+    htWasLocked = true;
+    htSend();
+  });
+  htWindow.loadFile(path.join(__dirname, 'renderer', 'hooks.html'));
+}
+ipcMain.on('ht-show', (_event, msg) => { if (msg) htMsg = msg; htOpen(); });
+ipcMain.on('ht-update', (_event, msg) => { htMsg = msg || htMsg; htSend(); });
+ipcMain.on('ht-hide', () => {
+  if (htWindow && !htWindow.isDestroyed()) htWindow.close();
+  htWindow = null;
+});
+ipcMain.on('ht-relock', () => htRelock());
+// The overlay finished a move or a resize: keep it in our copy and tell
+// the app so it gets saved.
+ipcMain.on('ht-save', (_event, p) => {
+  if (!p) return;
+  if (htMsg && htMsg.settings) Object.assign(htMsg.settings, { cx: p.cx, cy: p.cy, size: p.size });
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ht-pos', p);
 });
 
 ipcMain.handle('hl-default-folder', () => hlDefaultFolder());

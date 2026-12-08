@@ -1,6 +1,6 @@
 # DBD Kovax Tools
 
-**In-match tools for Dead by Daylight: a 1v1 timer with a live scoreboard overlay, clock-callout map overlays with automatic map detection, instant clips and screenshots, and a custom crosshair.**
+**In-match tools for Dead by Daylight: a 1v1 timer with a live scoreboard overlay, clock-callout map overlays with automatic map detection, instant clips and screenshots, a custom crosshair and unhook perk timers.**
 
 ### ⬇️ [Download the latest version](https://github.com/KovaXtreme/DBD-Kovax-Tools/releases/latest)
 
@@ -45,12 +45,25 @@ A crosshair overlay in the middle of your screen, designed your way.
 - Save up to 30 crosshairs and share any of them with a short code
 - Shows up in OBS as its own window, like the other overlays
 
+### Perk Timers *(beta)*
+For killers: see at a glance how long every unhooked survivor is still protected.
+
+- Timers for **Endurance**, **Decisive Strike / Will to Live**, **Off the Record** and **Borrowed Time**, right next to each survivor's portrait
+- One key per survivor (1–4 by default): press it the moment they're unhooked and their timers start
+- **Undo** key for a wrong press, as many times as you need
+- Waiting timers stay grey, or hide them completely until they start ("Show timers only while running")
+- Drag the timers where you want and resize them from any corner, like the other overlays
+- Every duration can be changed, in case a patch changes a perk; one color per timer
+
+It's in beta: tell me what works and what doesn't!
+
 ### Everywhere
-- All four tools can run at the same time, from any screen of the app
+- All five tools can run at the same time, from any screen of the app
+- A **How it works** guide for every tool: it opens by itself the first time, then from the bubble above the tool's title
 - Keyboard, mouse (M1/M2/M4/M5) and Xbox controller (XInput) hotkeys, all rebindable, with sensible defaults
 - Each key does one thing: picking a key that's already used tells you where, and asks before moving it
 - Overlays stay on top of the game while you play
-- Notifies you when a new version is out, with a one-click link to download it
+- Notifies you when a new version is out: **Update now** downloads it, installs it and reopens the app by itself
 - Available in English, Italiano, Español, Português (Brasil) and Français
 - Remembers your settings between sessions
 
@@ -64,7 +77,7 @@ A crosshair overlay in the middle of your screen, designed your way.
 
 The installer isn't digitally signed, so the first time Windows may show "Windows protected your PC". Click **More info**, then **Run anyway**.
 
-To update, just install the new version over the old one: your settings are kept.
+To update, click **Update now** when the app tells you there's a new version, or install the new version over the old one yourself: the installer closes the app if it's open, and your settings are kept.
 
 ---
 
@@ -76,6 +89,7 @@ Open an [Issue](https://github.com/KovaXtreme/DBD-Kovax-Tools/issues) and descri
 
 - Map callouts: [Hens' Callouts](https://hens333.com/callouts), used with Hens' permission
 - 1v1 Timer ideas and beta testing: [TulipErika](https://www.twitch.tv/tuliperika)
+- Perk and status icons in the Perk Timers: Dead by Daylight, © Behaviour Interactive, used in this free fan tool under Behaviour's fan content guidelines
 - Clips are recorded with [FFmpeg](https://ffmpeg.org), included as a separate program under the [GPL](https://ffmpeg.org/legal.html) license (source code available at [ffmpeg.org](https://ffmpeg.org/download.html))
 
 Made by **Kovax**.
