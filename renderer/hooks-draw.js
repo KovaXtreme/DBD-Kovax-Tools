@@ -1,15 +1,16 @@
 /* Perk Timers overlay drawing, used by the overlay window (hooks.html).
 
-   Timers only: in game the killer already sees hooks on the HUD. Each of
-   the 4 rows (lined up next to the survivor portraits) shows its timers
-   grey and faint while waiting, and lights them up in their own colour
-   while they count down after that survivor is unhooked.
+   One block with the 4 perk timers stacked one above the other
+   (Endurance, DS, OTR, BT). Each is grey and faint while waiting and
+   lights up in its own colour while it counts down. The "Start all" key
+   starts them all at once (the moment a survivor is unhooked); each perk
+   can also have its own key.
 
    window.kHooks.create(container) -> { update(settings, state), tick() }
    - settings: see DEFAULTS below (timers, colors, layout)
-   - state: { survivors: [{ unhookAt }] x4 }
-   Timers are computed from unhookAt (a Date.now() timestamp), so the app
-   doesn't have to send every frame. */
+   - state: { starts: { end, ds, otr, bt } } -- Date.now() of each start
+   Timers are computed from those timestamps, so the app doesn't have to
+   send every frame. */
 (function(){
   var TIMERS = [
     { id:'end', label:'END', icon:'perks/endurance.png', color:'#3dffa0' },
@@ -30,7 +31,7 @@
     cx: null, cy: null,   // saved position (top-left of the timers, px), after dragging
     locked: true,         // false = the overlay can be dragged / resized
     size: 100,            // %
-    spacing: 8,           // px between rows
+    spacing: 8,           // px between the timers
     opacity: 100,
     hideIdle: false       // true = waiting timers are invisible, only running ones show
   };
@@ -74,7 +75,7 @@
 
   var CSS =
     '.htk{position:absolute;left:0;top:0;transform-origin:0 0;font-family:"Orbitron","Chakra Petch",sans-serif;color:#fff;pointer-events:none;user-select:none}' +
-    '.htk-row{display:flex;align-items:center;gap:8px;height:58px}' +
+    '.htk-row{display:flex;align-items:center}' +
     '.htk-t{position:relative;display:flex;align-items:center;gap:7px;height:42px;padding:0 11px 0 5px;box-sizing:border-box;border-radius:11px;' +
       'background:linear-gradient(135deg,rgba(16,20,44,.92),rgba(7,9,22,.92));' +
       'box-shadow:0 0 0 1px rgba(var(--tc),.55) inset,0 4px 14px rgba(0,0,0,.45),0 0 12px rgba(var(--tc),.18);transition:opacity .35s,transform .35s}' +
@@ -88,7 +89,7 @@
     '.htk-t.idle .htk-s{text-shadow:none}' +
     '.htk-t.idle .htk-bar i{box-shadow:none}' +
     // "Show only while running": waiting timers fade out completely but keep
-    // their place, so each running timer still lines up with its survivor.
+    // their place, so the block never jumps around.
     '.htk-t.hid{opacity:0}' +
     '.htk-ic{position:relative;width:36px;height:36px;flex:none;display:grid;place-items:center;color:rgb(var(--tc))}' +
     '.htk-ic::before{content:"";position:absolute;inset:5px;transform:rotate(45deg);border-radius:3px;border:1.5px solid rgba(var(--tc),.85);background:rgba(var(--tc),.16);box-shadow:0 0 8px rgba(var(--tc),.45)}' +
@@ -111,42 +112,40 @@
     ensureCss();
     var root = el('div', 'htk');
     container.appendChild(root);
+    // One row per timer, stacked.
     var rows = [];
-    for(var i = 0; i < 4; i++){
+    TIMERS.forEach(function(t){
       var row = el('div', 'htk-row');
-      var chips = {};
-      TIMERS.forEach(function(t){
-        var c = el('div', 'htk-t gone');
-        var ic = el('div', 'htk-ic');
-        var img = new Image();
-        img.onerror = function(){ ic.innerHTML = SVG[t.id]; };
-        img.src = t.icon;
-        ic.appendChild(img);
-        var tv = el('div', 'htk-tv');
-        var sv = el('div', 'htk-s'); var bar = el('div', 'htk-bar'); var fill = el('i');
-        bar.appendChild(fill); tv.appendChild(sv); tv.appendChild(bar);
-        c.appendChild(ic); c.appendChild(tv);
-        c.style.display = 'none';
-        row.appendChild(c);
-        chips[t.id] = { el: c, s: sv, fill: fill, shown: false };
-      });
+      var c = el('div', 'htk-t gone');
+      var ic = el('div', 'htk-ic');
+      var img = new Image();
+      img.onerror = function(){ ic.innerHTML = SVG[t.id]; };
+      img.src = t.icon;
+      ic.appendChild(img);
+      var tv = el('div', 'htk-tv');
+      var sv = el('div', 'htk-s'); var bar = el('div', 'htk-bar'); var fill = el('i');
+      bar.appendChild(fill); tv.appendChild(sv); tv.appendChild(bar);
+      c.appendChild(ic); c.appendChild(tv);
+      row.style.display = 'none';
+      row.appendChild(c);
       root.appendChild(row);
-      rows.push({ row: row, chips: chips });
-    }
+      rows.push({ id: t.id, row: row, chip: { el: c, s: sv, fill: fill, shown: false } });
+    });
     var settings = normalize({}), state = null;
 
     function layout(){
       var sc = Math.max(0.4, Math.min(3, (Number(settings.size) || 100) / 100));
       root.style.transform = 'scale(' + sc + ')';
       root.style.opacity = Math.max(0.1, Math.min(1, (Number(settings.opacity) || 100) / 100));
-      rows.forEach(function(r, i){
-        r.row.style.marginBottom = (i < rows.length - 1 ? (Number(settings.spacing) || 0) : 0) + 'px';
-        TIMERS.forEach(function(t){
-          // The switch only shows/hides the color controls in the app:
-          // the picked colors always stay (same as the timer and maps).
-          var col = (settings.colors && settings.colors[t.id]) || t.color;
-          r.chips[t.id].el.style.setProperty('--tc', rgb(col));
-        });
+      var gap = Number(settings.spacing) || 0;
+      // Spacing only between visible timers (none under the last one).
+      var vis = rows.filter(function(r){ return settings.timers[r.id].on; });
+      rows.forEach(function(r){
+        r.row.style.marginBottom = (vis.indexOf(r) >= 0 && vis.indexOf(r) < vis.length - 1 ? gap : 0) + 'px';
+        // The switch only shows/hides the color controls in the app:
+        // the picked colors always stay (same as the timer and maps).
+        var col = (settings.colors && settings.colors[r.id]) || TIMERS.filter(function(t){ return t.id === r.id; })[0].color;
+        r.chip.el.style.setProperty('--tc', rgb(col));
       });
     }
 
@@ -154,30 +153,34 @@
       if(!state) return;
       var now = Date.now();
       var dur = durations(settings);
-      rows.forEach(function(r, i){
-        var sv = state.survivors[i] || {};
-        TIMERS.forEach(function(t){
-          var c = r.chips[t.id];
-          var active = false, left = 0;
-          if(settings.timers[t.id].on && sv.unhookAt){
-            left = dur[t.id] - (now - sv.unhookAt) / 1000;
-            active = left > 0;
-          }
-          if(!settings.timers[t.id].on){
-            // Timer switched off in the app: not shown at all.
-            if(c.shown){ c.shown = false; c.el.style.display = 'none'; }
-            return;
-          }
-          if(!c.shown){ c.el.style.display = ''; void c.el.offsetWidth; c.el.classList.remove('gone'); c.shown = true; }
-          // Lit up in its own colour while running, grey and full otherwise.
-          c.el.classList.toggle('idle', !active);
-          // Hidden while waiting, if asked -- but never while unlocked, so
-          // you can still see what you're moving.
-          c.el.classList.toggle('hid', !active && !!settings.hideIdle && settings.locked !== false);
-          c.s.textContent = Math.ceil(active ? left : dur[t.id]) + 's';
-          c.fill.style.width = (active ? Math.max(0, Math.min(100, left / dur[t.id] * 100)) : 100) + '%';
-          c.el.classList.toggle('low', active && left <= 5);
-        });
+      var starts = state.starts || {};
+      rows.forEach(function(r){
+        var c = r.chip, id = r.id;
+        if(!settings.timers[id].on){
+          // Timer switched off in the app: not shown at all.
+          if(c.shown){ c.shown = false; r.row.style.display = 'none'; }
+          return;
+        }
+        var active = false, left = 0;
+        if(starts[id]){ left = dur[id] - (now - starts[id]) / 1000; active = left > 0; }
+        if(!c.shown){ r.row.style.display = ''; void c.el.offsetWidth; c.el.classList.remove('gone'); c.shown = true; }
+        // Hidden while waiting, if asked -- but never while unlocked, so
+        // you can still see what you're moving.
+        var hide = !active && !!settings.hideIdle && settings.locked !== false;
+        c.el.classList.toggle('hid', hide);
+        if(hide){
+          // Fading out: keep the running look (in colour, at 0s, empty bar)
+          // instead of flashing the grey "full time" version while it fades.
+          if(c.wasActive){ c.s.textContent = '0s'; c.fill.style.width = '0%'; c.el.classList.remove('low'); }
+          c.wasActive = false;
+          return;
+        }
+        c.wasActive = active;
+        // Lit up in its own colour while running, grey and full otherwise.
+        c.el.classList.toggle('idle', !active);
+        c.s.textContent = Math.ceil(active ? left : dur[id]) + 's';
+        c.fill.style.width = (active ? Math.max(0, Math.min(100, left / dur[id] * 100)) : 100) + '%';
+        c.el.classList.toggle('low', active && left <= 5);
       });
     }
 

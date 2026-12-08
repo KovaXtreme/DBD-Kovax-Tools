@@ -45,17 +45,16 @@ A crosshair overlay in the middle of your screen, designed your way.
 - Save up to 30 crosshairs and share any of them with a short code
 - Shows up in OBS as its own window, like the other overlays
 
-### Perk Timers *(beta)*
-For killers: see at a glance how long every unhooked survivor is still protected.
+### Perk Timers
+For killers: see at a glance how long an unhooked survivor is still protected.
 
-- Timers for **Endurance**, **Decisive Strike / Will to Live**, **Off the Record** and **Borrowed Time**, right next to each survivor's portrait
-- One key per survivor (1–4 by default): press it the moment they're unhooked and their timers start
-- **Undo** key for a wrong press, as many times as you need
+- Timers for **Endurance**, **Decisive Strike / Will to Live**, **Off the Record** and **Borrowed Time**, stacked in one small block
+- **Start All** key (End by default): press it the moment a survivor is unhooked and all the timers start together; each perk can also have its own key
+- **Undo** key for a wrong press
 - Waiting timers stay grey, or hide them completely until they start ("Show timers only while running")
 - Drag the timers where you want and resize them from any corner, like the other overlays
 - Every duration can be changed, in case a patch changes a perk; one color per timer
 
-It's in beta: tell me what works and what doesn't!
 
 ### Everywhere
 - All five tools can run at the same time, from any screen of the app

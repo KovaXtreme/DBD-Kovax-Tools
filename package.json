@@ -1,7 +1,7 @@
 {
   "name": "dbd-surv-trainer",
   "productName": "DBD Kovax Tools",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Free in-match tools for Dead by Daylight",
   "author": "Kovax",
   "main": "main.js",
