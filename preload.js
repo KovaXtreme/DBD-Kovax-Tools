@@ -34,6 +34,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   chUpdate: (settings) => ipcRenderer.send('ch-update', settings),
   onChSettings: (cb) => ipcRenderer.on('ch-settings', (_e, s) => cb(s)),
   openLatestRelease: () => ipcRenderer.send('open-latest-release'),
+  installUpdate: () => ipcRenderer.invoke('install-update'),
+  onUpdateProgress: (cb) => ipcRenderer.on('update-progress', (_e, p) => cb(p)),
 
   // ----- global hotkeys -----
   // bindings: array of { id: string, key: string|null } where `key` is a

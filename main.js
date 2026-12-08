@@ -1123,15 +1123,69 @@ ipcMain.handle('check-for-update', async () => {
     if (!res.ok) return { ok: false, current: current };
     var data = await res.json();
     var latest = String(data.tag_name || '').replace(/^v/i, '');
+    // Remember the release's installer (kept here in main: the renderer
+    // can only ask to "install the update", never pass a URL).
+    var exe = (data.assets || []).find(function (a) {
+      return a && /\.exe$/i.test(a.name || '') && /^https:\/\/github\.com\//.test(a.browser_download_url || '');
+    });
+    latestInstaller = exe ? { url: exe.browser_download_url, name: exe.name, size: exe.size || 0, version: latest } : null;
     return {
       ok: true,
       current: current,
       latest: latest,
       name: data.name || ('v' + latest),
-      available: isNewerVersion(latest, current)
+      available: isNewerVersion(latest, current),
+      canInstall: !!latestInstaller
     };
   } catch (err) {
     return { ok: false, current: current };
+  }
+});
+
+// "Update now": downloads the new installer into the temp folder, starts
+// it and closes the app, so the installer never finds the old version
+// still running. Progress goes back to the renderer as 0-100.
+let latestInstaller = null;
+let installingUpdate = false;
+ipcMain.handle('install-update', async (event) => {
+  if (installingUpdate) return { ok: false };
+  if (!latestInstaller || !isNewerVersion(latestInstaller.version, app.getVersion())) return { ok: false };
+  installingUpdate = true;
+  const safeName = String(latestInstaller.name).replace(/[^\w .()-]/g, '_');
+  const dest = path.join(app.getPath('temp'), safeName);
+  try {
+    const res = await net.fetch(latestInstaller.url, { headers: { 'User-Agent': 'DBD-Kovax-Tools' } });
+    if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
+    const total = Number(res.headers.get('content-length')) || latestInstaller.size || 0;
+    const out = fs.createWriteStream(dest);
+    const reader = res.body.getReader();
+    let got = 0, lastPct = -1;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      got += value.length;
+      if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
+      const pct = total ? Math.min(99, Math.floor(got * 100 / total)) : -1;
+      if (pct !== lastPct) { lastPct = pct; try { event.sender.send('update-progress', pct); } catch (e) {} }
+    }
+    await new Promise((resolve, reject) => { out.end(resolve); out.on('error', reject); });
+    if (total && got < total) throw new Error('incomplete download');
+    try { event.sender.send('update-progress', 100); } catch (e) {}
+    const child = require('child_process').spawn(dest, [], { detached: true, stdio: 'ignore' });
+    // Only close the app once Windows has really started the installer:
+    // if an antivirus or Windows blocks it, stay open and fall back to
+    // the download page instead of leaving the person with nothing.
+    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+    child.unref();
+    // Close everything so the installer can replace the files.
+    setTimeout(() => { app.quit(); }, 400);
+    setTimeout(() => { app.exit(0); }, 4000);
+    return { ok: true };
+  } catch (err) {
+    installingUpdate = false;
+    console.log('[update] download failed:', err && err.message);
+    try { fs.unlinkSync(dest); } catch (e) {}
+    return { ok: false };
   }
 });
 
