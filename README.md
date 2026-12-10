@@ -50,7 +50,7 @@ A crosshair overlay in the middle of your screen, designed your way.
 For killers: see at a glance how long an unhooked survivor is still protected.
 
 - Timers for **Endurance**, **Decisive Strike / Will to Live**, **Off the Record** and **Borrowed Time**, stacked in one small block
-- **Start All** key (End by default): press it the moment a survivor is unhooked and all the timers start together; each perk can also have its own key
+- **Start All** key: press it the moment a survivor is unhooked and all the timers start together; each perk can also have its own key
 - **Undo** key for a wrong press
 - Waiting timers stay grey, or hide them completely until they start ("Show timers only while running")
 - Drag the timers where you want and resize them from any corner, like the other overlays
@@ -61,7 +61,7 @@ For killers: see at a glance how long an unhooked survivor is still protected.
 A win streak counter for killers and survivors, with your character's portrait.
 
 - Pick any killer or survivor from the portrait list (with search)
-- Win, Loss and Undo keys (Page Up and Page Down by default): a killer win is a 4K, a survivor win is an escape
+- Win, Loss and Undo keys: a killer win is a 4K, a survivor win is an escape
 - Shows your current streak and your best one, with a short animation when it goes up or breaks
 - Outline color (glow included, or no outline) and frame color; show or hide the name and the best streak
 - Drag and resize it like the other overlays; it snaps to the top center of the screen, handy for TikTok-style captures
@@ -70,7 +70,7 @@ A win streak counter for killers and survivors, with your character's portrait.
 ### Everywhere
 - All six tools can run at the same time, from any screen of the app
 - A **How it works** guide for every tool: it opens by itself the first time, then from the bubble above the tool's title
-- Keyboard, mouse (M1/M2/M4/M5) and Xbox controller (XInput) hotkeys, all rebindable, with sensible defaults
+- Keyboard, mouse (M1/M2/M4/M5) and Xbox controller (XInput) hotkeys: on a new install every key starts empty, so you only set the ones you use and nothing clashes with your other programs
 - Each key does one thing: picking a key that's already used tells you where, and asks before moving it
 - Overlays stay on top of the game while you play
 - Notifies you when a new version is out: **Update now** downloads it, installs it and reopens the app by itself
