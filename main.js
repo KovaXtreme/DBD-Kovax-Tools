@@ -10,6 +10,23 @@ const { detectMapFromImage, warmUpOcr } = require('./map-detect');
 // positions, colors, hotkeys, volume, brightness) survive the rename.
 app.setPath('userData', path.join(app.getPath('appData'), 'DBD Surv Trainer'));
 
+// Only one copy of the app at a time. Opening it again (a double click
+// too many, a second shortcut) used to start a second copy that showed
+// a black window, fighting the first one over the same settings and
+// keys. Now the second copy closes straight away and the one already
+// running comes to the front instead.
+const isSecondCopy = !app.requestSingleInstanceLock();
+if (isSecondCopy) {
+  app.exit(0);
+} else {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  });
+}
+
 let mainWindow = null;
 let mapOverlayWindow = null;
 let timerOverlayWindow = null;
@@ -148,14 +165,30 @@ function shouldDispatchHotkey(actionId) {
 // itself is unavailable or throws -- gating a real feature behind a
 // diagnostic dependency failing silently would be a worse outcome than
 // occasionally firing outside the game.
+// The game is recognised by its program, not by the window title: a
+// title only says what a window shows, so a browser page, a chat or a
+// video about "Dead by Daylight" used to count as the game and the keys
+// fired there. The game's programs all start with "DeadByDaylight"
+// (Steam: DeadByDaylight-Win64-Shipping.exe, Epic: ...-EGS-Shipping.exe,
+// Microsoft Store / Game Pass: ...-WinGDK-Shipping.exe). Only when
+// Windows gives neither the program's path nor its name does the title
+// decide, and then it must be the game's own title, nothing around it.
+function isDbdWindow(win) {
+  const squash = (v) => String(v || '').toLowerCase().replace(/[\s_.-]+/g, '');
+  const owner = win.owner || {};
+  const exe = String(owner.path || '').split(/[\\/]/).pop();
+  if (exe || owner.name) {
+    return squash(exe).startsWith('deadbydaylight') || squash(owner.name).startsWith('deadbydaylight');
+  }
+  return squash(win.title) === 'deadbydaylight';
+}
+
 async function isDbdFocused() {
   if (!activeWindowFn) return true;
   try {
     const win = await activeWindowFn();
     if (!win) return false;
-    const title = (win.title || '').toLowerCase();
-    const ownerName = (win.owner && win.owner.name || '').toLowerCase();
-    return title.includes('dead by daylight') || ownerName.includes('deadbydaylight') || ownerName.includes('dead by daylight');
+    return isDbdWindow(win);
   } catch (err) {
     console.warn('[M1 DBD check] active-win threw, allowing the trigger through:', err && err.message);
     return true;
@@ -2497,6 +2530,7 @@ process.on('uncaughtException', (err) => {
 });
 
 app.whenReady().then(() => {
+  if (isSecondCopy) return;
   // Map detection: start the OCR engine a few seconds after launch (once
   // the app itself is up), so the first Detect press is quick.
   setTimeout(() => { try { warmUpOcr(); } catch (e) {} }, 4000);
