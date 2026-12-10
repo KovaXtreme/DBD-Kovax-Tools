@@ -27,6 +27,8 @@
     },
     customColors: false,
     colors: { end: '#3dffa0', ds: '#ffc93d', otr: '#36e6ff', bt: '#9b6bff' },
+    // Outline of each timer block ('transparent' = no outline).
+    outlines: { end: '#3dffa0', ds: '#ffc93d', otr: '#36e6ff', bt: '#9b6bff' },
     x: 7, y: 56,          // first-run position, % of the screen
     cx: null, cy: null,   // saved position (top-left of the timers, px), after dragging
     locked: true,         // false = the overlay can be dragged / resized
@@ -47,7 +49,7 @@
   function normalize(s){
     s = s || {};
     var o = {};
-    Object.keys(DEFAULTS).forEach(function(k){ if(k !== 'timers' && k !== 'colors') o[k] = s[k] !== undefined ? s[k] : DEFAULTS[k]; });
+    Object.keys(DEFAULTS).forEach(function(k){ if(k !== 'timers' && k !== 'colors' && k !== 'outlines') o[k] = s[k] !== undefined ? s[k] : DEFAULTS[k]; });
     o.timers = {};
     Object.keys(DEFAULTS.timers).forEach(function(k){
       var t = (s.timers && s.timers[k]) || {};
@@ -55,6 +57,8 @@
     });
     o.colors = {};
     Object.keys(DEFAULTS.colors).forEach(function(k){ o.colors[k] = (s.colors && s.colors[k]) || DEFAULTS.colors[k]; });
+    o.outlines = {};
+    Object.keys(DEFAULTS.outlines).forEach(function(k){ o.outlines[k] = (s.outlines && s.outlines[k]) || DEFAULTS.outlines[k]; });
     return o;
   }
 
@@ -78,13 +82,17 @@
     '.htk-row{display:flex;align-items:center}' +
     '.htk-t{position:relative;display:flex;align-items:center;gap:7px;height:42px;padding:0 11px 0 5px;box-sizing:border-box;border-radius:11px;' +
       'background:linear-gradient(135deg,rgba(16,20,44,.92),rgba(7,9,22,.92));' +
-      'box-shadow:0 0 0 1px rgba(var(--tc),.55) inset,0 4px 14px rgba(0,0,0,.45),0 0 12px rgba(var(--tc),.18);transition:opacity .35s,transform .35s}' +
+      'box-shadow:0 0 0 1.5px rgba(var(--oc),.75) inset,0 0 12px rgba(var(--oc),.22),0 4px 14px rgba(0,0,0,.45);transition:opacity .35s,transform .35s}' +
+    // Glow: same as the map's glow frame -- brighter line, light inside and out.
+    '.htk-t.neon{box-shadow:0 0 0 2px rgb(var(--oc)) inset,0 0 8px rgba(var(--oc),.45) inset,0 0 6px rgba(var(--oc),.9),0 0 16px rgba(var(--oc),.55),0 4px 14px rgba(0,0,0,.45)}' +
+    '.htk-t.no-outline{box-shadow:0 4px 14px rgba(0,0,0,.45)}' +
     '.htk-t.gone{opacity:0;transform:scale(.85)}' +
     // Waiting (not started yet / finished): grey and faint, full time shown,
     // so the whole layout is visible as soon as the overlay is on.
     // Same neutral grey whatever color the timer has, so changing a
     // color never changes how the waiting timers look.
-    '.htk-t.idle{--tc:205,210,226 !important;filter:grayscale(1);opacity:.38;box-shadow:0 0 0 1px rgba(255,255,255,.25) inset,0 4px 14px rgba(0,0,0,.35)}' +
+    '.htk-t.idle{--tc:205,210,226 !important;filter:grayscale(1);opacity:.38;box-shadow:0 0 0 1.5px rgba(255,255,255,.3) inset,0 4px 14px rgba(0,0,0,.35)}' +
+    '.htk-t.idle.no-outline{box-shadow:0 4px 14px rgba(0,0,0,.35)}' +
     '.htk-t.idle .htk-ic::before{box-shadow:none}' +
     '.htk-t.idle .htk-s{text-shadow:none}' +
     '.htk-t.idle .htk-bar i{box-shadow:none}' +
@@ -146,6 +154,10 @@
         // the picked colors always stay (same as the timer and maps).
         var col = (settings.colors && settings.colors[r.id]) || TIMERS.filter(function(t){ return t.id === r.id; })[0].color;
         r.chip.el.style.setProperty('--tc', rgb(col));
+        var oc = settings.outlines && settings.outlines[r.id];
+        r.chip.el.classList.toggle('no-outline', !oc || oc === 'transparent');
+        r.chip.el.classList.toggle('neon', typeof oc === 'string' && oc.indexOf('neon:') === 0);
+        if(oc && oc !== 'transparent') r.chip.el.style.setProperty('--oc', rgb(oc));
       });
     }
 

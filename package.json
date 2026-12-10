@@ -1,7 +1,7 @@
 {
   "name": "dbd-surv-trainer",
   "productName": "DBD Kovax Tools",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Free in-match tools for Dead by Daylight",
   "author": "Kovax",
   "main": "main.js",
@@ -29,6 +29,7 @@
       "main.js",
       "preload.js",
       "map-detect.js",
+      "ocr/**/*",
       "recorder.js",
       "renderer/**/*",
       "build/**/*",
@@ -36,6 +37,7 @@
     ],
     "asar": true,
     "asarUnpack": [
+      "ocr/**/*",
       "node_modules/koffi/**/*",
       "node_modules/uiohook-napi/**/*",
       "node_modules/active-win/**/*",

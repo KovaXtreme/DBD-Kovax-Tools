@@ -3,7 +3,7 @@ const fs = require('fs');
 const recorder = require('./recorder');
 const gameAudio = require('./game-audio');
 const path = require('path');
-const { detectMapFromImage } = require('./map-detect');
+const { detectMapFromImage, warmUpOcr } = require('./map-detect');
 
 // The app was renamed from "DBD Surv Trainer" to "DBD Kovax Tools".
 // Keep using the old settings folder so saved settings (overlay
@@ -682,6 +682,7 @@ function createMainWindow() {
     if (hlToastWindow && !hlToastWindow.isDestroyed()) hlToastWindow.close();
     if (chWindow && !chWindow.isDestroyed()) chWindow.close();
     if (htWindow && !htWindow.isDestroyed()) htWindow.close();
+    if (skWindow && !skWindow.isDestroyed()) skWindow.close();
   });
 }
 
@@ -928,7 +929,7 @@ function createAllWindows() {
   // given moment.
   if (process.platform === 'win32') {
     setInterval(() => {
-      [mapOverlayWindow, timerOverlayWindow, chWindow, htWindow].forEach((win) => {
+      [mapOverlayWindow, timerOverlayWindow, chWindow, htWindow, skWindow].forEach((win) => {
         if (win && !win.isDestroyed()) {
           const current = win.getOpacity();
           win.setOpacity(current > 0.995 ? 0.999 : 1.0);
@@ -1238,38 +1239,69 @@ ipcMain.handle('install-update', async (event) => {
   installingUpdate = true;
   const safeName = String(latestInstaller.name).replace(/[^\w .()-]/g, '_');
   const dest = path.join(app.getPath('temp'), safeName);
+  // If no data arrives for a while (connection stuck), give up so the
+  // app falls back to the download page instead of waiting forever.
+  const STALL_MS = 30000;
+  const ctrl = new AbortController();
+  let stallTimer = null;
+  const armStall = () => { clearTimeout(stallTimer); stallTimer = setTimeout(() => ctrl.abort(), STALL_MS); };
+  let out = null;
   try {
-    const res = await net.fetch(latestInstaller.url, { headers: { 'User-Agent': 'DBD-Kovax-Tools' } });
+    armStall();
+    const res = await net.fetch(latestInstaller.url, { headers: { 'User-Agent': 'DBD-Kovax-Tools' }, signal: ctrl.signal });
     if (!res.ok || !res.body) throw new Error('HTTP ' + res.status);
     const total = Number(res.headers.get('content-length')) || latestInstaller.size || 0;
-    const out = fs.createWriteStream(dest);
+    // A file that can't be written (old installer still open, antivirus)
+    // is handled like any other failure, never as an app error.
+    let writeErr = null;
+    out = fs.createWriteStream(dest);
+    const failed = new Promise((resolve) => out.on('error', (e) => { writeErr = e || new Error('write failed'); ctrl.abort(); resolve(); }));
     const reader = res.body.getReader();
     let got = 0, lastPct = -1;
     for (;;) {
       const { done, value } = await reader.read();
+      if (writeErr) throw writeErr;
       if (done) break;
+      armStall();
       got += value.length;
-      if (!out.write(Buffer.from(value))) await new Promise((r) => out.once('drain', r));
+      if (!out.write(Buffer.from(value))) await Promise.race([new Promise((r) => out.once('drain', r)), failed]);
+      if (writeErr) throw writeErr;
       const pct = total ? Math.min(99, Math.floor(got * 100 / total)) : -1;
       if (pct !== lastPct) { lastPct = pct; try { event.sender.send('update-progress', pct); } catch (e) {} }
     }
-    await new Promise((resolve, reject) => { out.end(resolve); out.on('error', reject); });
+    clearTimeout(stallTimer);
+    await Promise.race([new Promise((resolve) => out.end(resolve)), failed]);
+    if (writeErr) throw writeErr;
     if (total && got < total) throw new Error('incomplete download');
     try { event.sender.send('update-progress', 100); } catch (e) {}
-    const child = require('child_process').spawn(dest, [], { detached: true, stdio: 'ignore' });
+    // Start the installer through PowerShell, not as a child of the app:
+    // the installer closes the old app together with everything the app
+    // started, so as a child it could close itself. PowerShell starts it,
+    // reports whether Windows really launched it, and exits.
+    const psCmd = "$ErrorActionPreference='Stop'; Start-Process -FilePath '" + dest.replace(/'/g, "''") + "'";
+    const encoded = Buffer.from(psCmd, 'utf16le').toString('base64');
+    const ps = require('child_process').spawn('powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+      { detached: true, stdio: 'ignore', windowsHide: true });
     // Only close the app once Windows has really started the installer:
     // if an antivirus or Windows blocks it, stay open and fall back to
     // the download page instead of leaving the person with nothing.
-    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
-    child.unref();
+    const code = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve(-1), 20000);
+      ps.once('error', () => { clearTimeout(t); resolve(-1); });
+      ps.once('exit', (c) => { clearTimeout(t); resolve(c); });
+    });
+    if (code !== 0) throw new Error('installer did not start (' + code + ')');
     // Close everything so the installer can replace the files.
     setTimeout(() => { app.quit(); }, 400);
     setTimeout(() => { app.exit(0); }, 4000);
     return { ok: true };
   } catch (err) {
+    clearTimeout(stallTimer);
     installingUpdate = false;
     console.log('[update] download failed:', err && err.message);
-    try { fs.unlinkSync(dest); } catch (e) {}
+    try { if (out) out.destroy(); } catch (e) {}
+    setTimeout(() => { try { fs.unlinkSync(dest); } catch (e) {} }, 500);
     return { ok: false };
   }
 });
@@ -1305,7 +1337,12 @@ function hlSafeName(s) {
 
 let hlToastWindow = null;
 let hlToastTimer = null;
+// kind: true/'ok' (green tick), false (red !), or 'wait' (map detection
+// in progress: stays up, no timer, until mapToastHide() takes it away).
+let hlToastOwner = null;
 function hlShowToast(text, ok) {
+  const wait = ok === 'wait';
+  hlToastOwner = wait ? 'map' : 'hl';
   try {
     const display = screen.getPrimaryDisplay();
     // The window is a transparent canvas a bit larger than the card, so the
@@ -1336,6 +1373,8 @@ function hlShowToast(text, ok) {
         '#i{flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:15px;font-weight:800;color:#0a0c1c;' +
         'background:linear-gradient(135deg,#3dffa0,#36e6ff);box-shadow:0 0 10px rgba(61,255,160,.55)}' +
         '#t.err #i{background:linear-gradient(135deg,#ff4d6d,#ffc93d);box-shadow:0 0 10px rgba(255,77,109,.55)}' +
+        '#t.wait #i{width:18px;height:18px;margin:4px;background:none;box-shadow:none;border:2.5px solid rgba(155,107,255,.25);border-top-color:#9b6bff;animation:sp .8s linear infinite}' +
+        '@keyframes sp{to{transform:rotate(360deg)}}' +
         '#m{overflow-wrap:anywhere}' +
         '</style></head><body><div id="t"><div id="i"></div><div id="m"></div></div></body></html>'));
     }
@@ -1344,11 +1383,10 @@ function hlShowToast(text, ok) {
       hlToastWindow.webContents.executeJavaScript(
         '(function(){var t=document.getElementById("t");' +
         'document.getElementById("m").textContent=' + JSON.stringify(String(text || '')) + ';' +
-        'document.getElementById("i").textContent=' + JSON.stringify(ok ? '✓' : '!') + ';' +
-        't.className=' + JSON.stringify(ok ? '' : 'err') + ';' +
+        'document.getElementById("i").textContent=' + JSON.stringify(wait ? '' : ok ? '✓' : '!') + ';' +
+        't.className=' + JSON.stringify(wait ? 'wait' : ok ? '' : 'err') + ';' +
         'if(t.getBoundingClientRect().height>52)t.classList.add("multi");' +
         'var h=Math.ceil(t.getBoundingClientRect().height);' +
-        'requestAnimationFrame(function(){requestAnimationFrame(function(){t.classList.add("show");});});' +
         'return h;})()'
       ).then((h) => {
         if (!hlToastWindow || hlToastWindow.isDestroyed()) return;
@@ -1357,8 +1395,18 @@ function hlShowToast(text, ok) {
         const y = Math.round(display.workArea.y + 24);
         hlToastWindow.setBounds({ x: x, y: y, width: W, height: H });
         hlToastWindow.showInactive();
+        // The fade-in starts only once the window is really on screen:
+        // started while it was still hidden, it was half done by the time
+        // it appeared (a half-transparent flash, then a jump).
+        setTimeout(() => {
+          if (!hlToastWindow || hlToastWindow.isDestroyed()) return;
+          hlToastWindow.webContents.executeJavaScript(
+            'requestAnimationFrame(function(){requestAnimationFrame(function(){document.getElementById("t").classList.add("show");});})'
+          ).catch(() => {});
+        }, 40);
       }).catch(() => {});
       clearTimeout(hlToastTimer);
+      if (wait) return;
       const ms = Math.min(6000, 2200 + String(text || '').length * 35);
       hlToastTimer = setTimeout(() => {
         if (!hlToastWindow || hlToastWindow.isDestroyed()) return;
@@ -1371,6 +1419,16 @@ function hlShowToast(text, ok) {
   } catch (err) {
     console.error('[highlights] toast failed:', err);
   }
+}
+
+// Takes the "Detecting map..." notice away (only if it is still the one
+// showing: a Highlights message that came after it is left alone).
+function mapToastHide() {
+  if (hlToastOwner !== 'map') return;
+  hlToastOwner = null;
+  if (!hlToastWindow || hlToastWindow.isDestroyed()) return;
+  hlToastWindow.webContents.executeJavaScript('document.getElementById("t").classList.remove("show")').catch(() => {});
+  setTimeout(() => { if (hlToastOwner === null && hlToastWindow && !hlToastWindow.isDestroyed()) hlToastWindow.hide(); }, 220);
 }
 
 // ---------------------------------------------------------------------
@@ -1489,6 +1547,80 @@ ipcMain.on('ht-save', (_event, p) => {
   if (!p) return;
   if (htMsg && htMsg.settings) Object.assign(htMsg.settings, { cx: p.cx, cy: p.cy, size: p.size });
   if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('ht-pos', p);
+});
+
+// Streak overlay: same kind of window as the Perk Timers (full primary
+// display, transparent, click-through, listed for OBS). The renderer
+// sends { settings, state }: the chosen character and its streak.
+// ---------------------------------------------------------------------
+let skWindow = null;
+let skMsg = null;
+// Same system as the 1v1 Timer and the maps: the window covers the main
+// screen and stays click-through while locked. Unlocked, it takes the
+// mouse and the focus; the timers are moved and resized inside the page
+// (smooth, no window moving), and a click anywhere off them, Escape, or
+// switching to another window locks it again.
+function skLocked() { return !(skMsg && skMsg.settings && skMsg.settings.locked === false); }
+let skWasLocked = true;
+function skApplyLock() {
+  if (!skWindow || skWindow.isDestroyed()) return;
+  const locked = skLocked();
+  skWindow.setIgnoreMouseEvents(locked);
+  if (!locked && skWasLocked && skWindow.webContents.getURL()) { skWindow.show(); skWindow.focus(); }
+  skWasLocked = locked;
+}
+function skSend() {
+  if (skWindow && !skWindow.isDestroyed() && skMsg) skWindow.webContents.send('sk-state', skMsg);
+  skApplyLock();
+}
+function skRelock() {
+  if (skLocked() || !skWindow || skWindow.isDestroyed()) return;
+  skMsg.settings.locked = true;
+  skWindow.setIgnoreMouseEvents(true);
+  skWasLocked = true;
+  skWindow.webContents.send('sk-state', skMsg);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('sk-relocked');
+}
+function skOpen() {
+  if (skWindow && !skWindow.isDestroyed()) { skSend(); return; }
+  const b = screen.getPrimaryDisplay().bounds;
+  skWindow = new BrowserWindow({
+    x: b.x, y: b.y, width: b.width, height: b.height,
+    title: 'DBD Kovax Tools - Streak',
+    show: false, frame: false, transparent: true, resizable: false, movable: false,
+    fullscreenable: false, focusable: true, hasShadow: false,
+    roundedCorners: false, backgroundColor: '#00000000', alwaysOnTop: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true, nodeIntegration: false, backgroundThrottling: false
+    }
+  });
+  skWindow.setAlwaysOnTop(true, 'screen-saver');
+  skWindow.setIgnoreMouseEvents(true);
+  skWindow.on('page-title-updated', (e) => e.preventDefault());
+  skWindow.on('closed', () => { skWindow = null; skWasLocked = true; });
+  skWindow.on('blur', () => skRelock());
+  skWindow.webContents.on('did-finish-load', () => {
+    if (!skWindow || skWindow.isDestroyed()) return;
+    skWindow.showInactive();
+    skWasLocked = true;
+    skSend();
+  });
+  skWindow.loadFile(path.join(__dirname, 'renderer', 'streak.html'));
+}
+ipcMain.on('sk-show', (_event, msg) => { if (msg) skMsg = msg; skOpen(); });
+ipcMain.on('sk-update', (_event, msg) => { skMsg = msg || skMsg; skSend(); });
+ipcMain.on('sk-hide', () => {
+  if (skWindow && !skWindow.isDestroyed()) skWindow.close();
+  skWindow = null;
+});
+ipcMain.on('sk-relock', () => skRelock());
+// The overlay finished a move or a resize: keep it in our copy and tell
+// the app so it gets saved.
+ipcMain.on('sk-save', (_event, p) => {
+  if (!p) return;
+  if (skMsg && skMsg.settings) Object.assign(skMsg.settings, { cx: p.cx, cy: p.cy, size: p.size, dockX: p.dockX || null, dockY: p.dockY || null });
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('sk-pos', p);
 });
 
 ipcMain.handle('hl-default-folder', () => hlDefaultFolder());
@@ -2293,7 +2425,24 @@ ipcMain.on('map-version-select', (_event, mapIndex) => {
 // window.MAP_DATA -- kept as the single source of truth for map names).
 // Returns { match: {name,file}|null, rawText, croppedDataUrl } so the
 // renderer can show useful diagnostic info even on a miss.
+// "Detecting map..." notice: shown only if detection takes long enough to
+// notice (a fast PC never sees it), and taken away the moment the new map
+// is on screen -- see map-detect-done / map-ov-shown below.
+let mapDetectShowTimer = null, mapDetectSafety = null, mapDetectWaitOverlay = false;
+function mapDetectFinish() {
+  clearTimeout(mapDetectShowTimer); mapDetectShowTimer = null;
+  clearTimeout(mapDetectSafety); mapDetectSafety = null;
+  mapDetectWaitOverlay = false;
+  mapToastHide();
+}
 ipcMain.handle('capture-map-region', async (_event, payload) => {
+  clearTimeout(mapDetectShowTimer);
+  clearTimeout(mapDetectSafety);
+  mapDetectWaitOverlay = false;
+  const waitText = (payload && typeof payload.waitText === 'string' && payload.waitText) || 'Detecting map...';
+  mapDetectShowTimer = setTimeout(() => { mapDetectShowTimer = null; hlShowToast(waitText, 'wait'); }, 350);
+  // Never left on screen: if the app doesn't say it's done, it goes anyway.
+  mapDetectSafety = setTimeout(mapDetectFinish, 20000);
   try {
     const mapNames = (payload && payload.mapNames) || [];
     const region = payload && payload.region;
@@ -2311,14 +2460,46 @@ ipcMain.handle('capture-map-region', async (_event, payload) => {
   } catch (err) {
     console.error('[capture-map-region] failed:', err);
     return { match: null, rawText: '', croppedDataUrl: null, error: String(err) };
+  } finally {
+    // Detection is over: no notice from now on if it hadn't shown yet.
+    clearTimeout(mapDetectShowTimer); mapDetectShowTimer = null;
   }
 });
+// The app applied the result. waitOverlay: a new map is going onto the
+// visible overlay -- keep the notice until the overlay says it's drawn.
+ipcMain.on('map-detect-done', (_event, p) => {
+  if (p && p.waitOverlay && mapOverlayWindow && !mapOverlayWindow.isDestroyed() && mapOverlayWindow.isVisible()) {
+    mapDetectWaitOverlay = true;
+    clearTimeout(mapDetectSafety);
+    mapDetectSafety = setTimeout(mapDetectFinish, 1500);
+  } else {
+    mapDetectFinish();
+  }
+});
+ipcMain.on('map-ov-shown', () => { if (mapDetectWaitOverlay) mapDetectFinish(); });
 
 // ---------------------------------------------------------------------
 // App lifecycle
 // ---------------------------------------------------------------------
 
+// A problem inside the map reader (for example no internet the one time
+// it would need to download its data) must never pop up an error box or
+// stop the app: it is written to the log and map detection simply finds
+// nothing. Any other error still behaves as before.
+process.on('uncaughtException', (err) => {
+  const where = String((err && err.stack) || err);
+  if (where.indexOf('tesseract') !== -1) {
+    console.error('[map-detect] OCR error (ignored):', where);
+    try { require('./map-detect').resetOcr(); } catch (e) {}
+    return;
+  }
+  dialog.showErrorBox('A JavaScript error occurred in the main process', 'Uncaught Exception:\n' + where);
+});
+
 app.whenReady().then(() => {
+  // Map detection: start the OCR engine a few seconds after launch (once
+  // the app itself is up), so the first Detect press is quick.
+  setTimeout(() => { try { warmUpOcr(); } catch (e) {} }, 4000);
   // Highlights: lets the main window capture the system audio
   // ("loopback") for clips. Only answered with the primary screen; the
   // video track is dropped by the renderer straight away.

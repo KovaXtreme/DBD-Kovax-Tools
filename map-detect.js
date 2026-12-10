@@ -251,7 +251,22 @@ let ocrWorkerPromise = null;
 function getOcrWorker() {
   if (!ocrWorkerPromise) {
     var Tesseract = require('tesseract.js');
-    ocrWorkerPromise = Tesseract.createWorker('eng').then(async function (worker) {
+    // The English data ships inside the app (ocr/eng.traineddata), so
+    // nothing is downloaded: before, it came from the internet and was
+    // saved in a folder an installed app can't write to, so it was
+    // downloaded again on every launch. In the installed app the file is
+    // kept outside the app's archive (asarUnpack), where it can be read.
+    var path = require('path');
+    var fs = require('fs');
+    var langDir = path.join(__dirname, 'ocr').replace('app.asar' + path.sep, 'app.asar.unpacked' + path.sep);
+    // Given as Tesseract's "cache" folder, read only: it loads the file
+    // straight from disk (a local langPath is treated as a web address
+    // inside Electron and fails). If the file were missing it downloads
+    // it as before, and never writes anything.
+    var options = fs.existsSync(path.join(langDir, 'eng.traineddata'))
+      ? { cachePath: langDir, cacheMethod: 'readOnly' }
+      : {};
+    ocrWorkerPromise = Tesseract.createWorker('eng', 1, options).then(async function (worker) {
       // PSM 6 = "Assume a single uniform block of text". Tesseract's
       // default page-segmentation mode analyzes the crop like a
       // full document layout, which was visibly struggling against the
@@ -280,8 +295,10 @@ function getOcrWorker() {
 async function detectMapFromImage(fullImage, mapNames, region) {
   var cropped = cropToRegion(fullImage, region);
 
+  // (croppedDataUrl is no longer made: nothing in the app shows it, and
+  // turning the crop into a picture cost time on every detection.)
   if (isLikelyBlankImage(cropped)) {
-    return { match: null, rawText: '', croppedDataUrl: cropped.toDataURL() };
+    return { match: null, rawText: '', croppedDataUrl: null };
   }
 
   // Upscale before OCR: this text is small (roughly 35-40px tall at
@@ -289,7 +306,12 @@ async function detectMapFromImage(fullImage, mapNames, region) {
   var size = cropped.getSize();
   var upscaled = cropped.resize({ width: size.width * 3, height: size.height * 3, quality: 'best' });
 
-  var worker = await getOcrWorker();
+  // If the reader can't start (see resetOcr), give up after a while
+  // instead of waiting forever: detection just finds nothing.
+  var worker = await Promise.race([
+    getOcrWorker(),
+    new Promise(function (_, rej) { setTimeout(function () { rej(new Error('OCR not ready')); }, 15000); })
+  ]);
   var result = await worker.recognize(upscaled.toPNG());
   var rawText = (result && result.data && result.data.text || '').trim();
 
@@ -298,8 +320,18 @@ async function detectMapFromImage(fullImage, mapNames, region) {
   return {
     match: matched,
     rawText: rawText,
-    croppedDataUrl: cropped.toDataURL()
+    croppedDataUrl: null
   };
 }
 
-module.exports = { detectMapFromImage, matchMapName, DEFAULT_REGION };
+// Starts the OCR engine ahead of time (the first start is the slow part),
+// so the first Detect press doesn't pay for it.
+function warmUpOcr() {
+  return getOcrWorker().then(function () { return true; }, function () { ocrWorkerPromise = null; return false; });
+}
+
+// After an OCR failure: forget the broken engine so the next Detect
+// starts a fresh one.
+function resetOcr() { ocrWorkerPromise = null; }
+
+module.exports = { detectMapFromImage, matchMapName, DEFAULT_REGION, warmUpOcr, resetOcr };
