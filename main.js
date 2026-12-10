@@ -1307,24 +1307,15 @@ ipcMain.handle('install-update', async (event) => {
     if (writeErr) throw writeErr;
     if (total && got < total) throw new Error('incomplete download');
     try { event.sender.send('update-progress', 100); } catch (e) {}
-    // Start the installer through PowerShell, not as a child of the app:
-    // the installer closes the old app together with everything the app
-    // started, so as a child it could close itself. PowerShell starts it,
-    // reports whether Windows really launched it, and exits.
-    const psCmd = "$ErrorActionPreference='Stop'; Start-Process -FilePath '" + dest.replace(/'/g, "''") + "'";
-    const encoded = Buffer.from(psCmd, 'utf16le').toString('base64');
-    const ps = require('child_process').spawn('powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
-      { detached: true, stdio: 'ignore', windowsHide: true });
+    // Start the installer directly (the way that has always worked). The
+    // installer closes only the app's own program, not everything the
+    // app started (see build/installer.nsh), so it can't close itself.
+    const child = require('child_process').spawn(dest, [], { detached: true, stdio: 'ignore' });
     // Only close the app once Windows has really started the installer:
     // if an antivirus or Windows blocks it, stay open and fall back to
     // the download page instead of leaving the person with nothing.
-    const code = await new Promise((resolve) => {
-      const t = setTimeout(() => resolve(-1), 20000);
-      ps.once('error', () => { clearTimeout(t); resolve(-1); });
-      ps.once('exit', (c) => { clearTimeout(t); resolve(c); });
-    });
-    if (code !== 0) throw new Error('installer did not start (' + code + ')');
+    await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+    child.unref();
     // Close everything so the installer can replace the files.
     setTimeout(() => { app.quit(); }, 400);
     setTimeout(() => { app.exit(0); }, 4000);
